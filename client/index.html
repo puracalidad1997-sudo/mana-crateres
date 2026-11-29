@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0f1a12">
+<title>Mana Cráteres</title>
+<style>
+:root{--bg:#1d2b1f;--ui:rgba(255,255,255,.18);--knob:rgba(255,255,255,.6);--tx:#fff;box-sizing:border-box}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0f1a12}}
+html,body{height:100%;margin:0;background:var(--bg);overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none;font-family:system-ui,sans-serif;color:var(--tx)}
+canvas#c{position:fixed;inset:0;width:100%;height:100%;image-rendering:pixelated;display:block}
+#menu{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(10,20,12,.78);z-index:10;padding:16px;box-sizing:border-box}
+#menu.off{display:none}
+.card{background:#14201a;border:1px solid rgba(255,255,255,.25);border-radius:14px;padding:20px;width:100%;max-width:340px;display:flex;flex-direction:column;gap:10px}
+.card h1{margin:0;font-size:22px}
+.card p{margin:0;font-size:12px;opacity:.75}
+.card input{padding:10px;border-radius:8px;border:1px solid rgba(255,255,255,.35);background:rgba(255,255,255,.08);color:#fff;font-size:16px;user-select:text;-webkit-user-select:text;touch-action:auto}
+.card button{padding:12px;border-radius:10px;border:0;background:#3d7a4a;color:#fff;font-size:16px;font-weight:700;cursor:pointer}
+.card button:disabled{opacity:.5}
+#status{min-height:16px;color:#ffd08a}
+.zone{position:fixed;bottom:0;top:30%;z-index:5;display:none;touch-action:none}
+body.touch .zone{display:block}
+#zl{left:0;width:42%}
+#zr{right:0;width:42%}
+.ring{position:fixed;width:112px;height:112px;border-radius:50%;border:2px solid var(--knob);background:var(--ui);display:none;pointer-events:none;z-index:6}
+.knob{position:fixed;width:44px;height:44px;border-radius:50%;background:var(--knob);display:none;pointer-events:none;z-index:7}
+#btnS{position:fixed;right:calc(18px + env(safe-area-inset-right,0px));bottom:calc(150px + env(safe-area-inset-bottom,0px));width:64px;height:64px;border-radius:50%;background:var(--ui);border:2px solid #7fd0ff;color:#fff;font-weight:700;display:none;align-items:center;justify-content:center;z-index:8;touch-action:none}
+body.touch #btnS{display:flex}
+#help{position:fixed;left:8px;bottom:calc(8px + env(safe-area-inset-bottom,0px));font-size:11px;opacity:.6;z-index:3;pointer-events:none}
+body.touch #help{display:none}
+</style></head>
+<body>
+<canvas id="c"></canvas>
+<div id="zl" class="zone"></div><div id="zr" class="zone"></div>
+<div id="ringL" class="ring"></div><div id="knobL" class="knob"></div>
+<div id="ringR" class="ring"></div><div id="knobR" class="knob"></div>
+<div id="btnS">HAB</div>
+<div id="help">WASD mover · clic izq. atacar · clic der./Q/Espacio habilidad · mando compatible</div>
+<div id="menu"><div class="card">
+  <h1>Mana Cráteres</h1>
+  <p>Destruye las torres y luego el nexo enemigo.</p>
+  <input id="name" maxlength="14" placeholder="Tu nombre" autocomplete="off">
+  <input id="room" maxlength="8" placeholder="Código de sala (opcional, para jugar con amigos)" autocomplete="off">
+  <button id="play">Jugar</button>
+  <div id="status"></div>
+</div></div>
+<script type="module" src="main.js"></script>
+</body></html>

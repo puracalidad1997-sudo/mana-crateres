@@ -1,0 +1,7 @@
+{
+  "appId": "com.tuestudio.manacrateres",
+  "appName": "Mana Cráteres",
+  "webDir": "www",
+  "backgroundColor": "#0f1a12",
+  "android": { "allowMixedContent": false }
+}

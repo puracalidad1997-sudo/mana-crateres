@@ -1,0 +1,23 @@
+{
+  "name": "mana-crateres-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "main": "main.js",
+  "scripts": {
+    "prepare-www": "node ../scripts/build-www.js && node -e \"require('fs').cpSync('../www','./www',{recursive:true})\"",
+    "start": "npm run prepare-www && electron .",
+    "dist": "npm run prepare-www && electron-builder"
+  },
+  "devDependencies": {
+    "electron": "^33.0.0",
+    "electron-builder": "^25.0.0"
+  },
+  "build": {
+    "appId": "com.tuestudio.manacrateres",
+    "productName": "Mana Crateres",
+    "files": ["main.js", "www/**"],
+    "win": { "target": "dir" },
+    "linux": { "target": "dir" },
+    "mac": { "target": "dir" }
+  }
+}
