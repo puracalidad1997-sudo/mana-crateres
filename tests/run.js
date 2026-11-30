@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import * as Sim from '../shared/sim.js';
 import { start } from '../server/index.js';
+import { createDuel, insideSolid, MAP, RULES } from '../server/duel.js';
 
 let pass = 0;
 const t = async (name, fn) => { try { await fn(); pass++; console.log('  ✓', name); } catch (e) { console.error('  ✗', name, '\n   ', e.stack); process.exitCode = 1; } };
@@ -64,6 +65,128 @@ await t('sanitizeInput rechaza basura', () => {
   assert.equal(Sim.sanitizeInput({ seq: 1.5 }), null);
   const s = Sim.sanitizeInput({ seq: 3, mx: 99, my: 'x', aim: NaN, a: 1, s: 0 });
   assert.deepEqual(s, { seq: 3, mx: 1, my: 0, aim: 0, a: 1, s: 0 });
+});
+
+
+console.log('Reglas del servidor (duelo): movimiento, colisiones y vida');
+const mkDuel = () => {
+  const log = []; const mkc = (n) => ({ n, g: null });
+  const A = mkc('A'), B = mkc('B');
+  const duel = createDuel({ send: (c, o) => log.push([c.n, o]) });
+  duel.start([A, B], 0);
+  const got = (who, k) => log.filter(([n, o]) => n === who && o.k === k);
+  const S = (x, y, extra = {}) => ({ k: 's', x, y, d: 2, w: 0, m: 0, z: 0, s: 0, a: 0, o: null, ss: 2.2, sd: 0.28, h: 3, de: 0, bu: 0, fz: 0, fa: 0, hs: 0, wp: 0, i: 0, sh: 0, gd: 0, bw: 0, xb: 0, bc: 0, mn: 0, sl: 0, ca: null, gl: null, th: 0, ...extra });
+  return { duel, A, B, log, got, S };
+};
+// Primer tramo horizontal libre de obstáculos (para caminar sin chocar)
+const freeRun = (() => { for (let y = 60; y < MAP.H - 60; y += 10) for (let x0 = 40; x0 < MAP.W - 460; x0 += 10) { let ok = true; for (let x = x0; x <= x0 + 400 && ok; x += 5) if (insideSolid(x, y) || MAP.sol.some((s) => Math.hypot(x - s[0], y - s[1]) < s[2] + 30)) ok = false; if (ok) return { x0, y }; } })();
+
+await t('caminar normal (90 px/s, 20 envíos/s) nunca provoca correcciones', () => {
+  const { duel, A, got, S } = mkDuel(); A.g.x = A.g.sx = freeRun.x0; A.g.y = A.g.sy = freeRun.y; A.g.t = 0;
+  let now = 0, x = freeRun.x0;
+  for (let i = 0; i < 80; i++) { now += 50; x += 4.5; const f = duel.state(A, S(x, freeRun.y), now); assert.equal(f.x, x); }
+  assert.equal(got('A', 'fix').length, 0);
+});
+await t('tolera tirones de red (mensajes que llegan de golpe tras un parón)', () => {
+  const { duel, A, got, S } = mkDuel(); A.g.x = A.g.sx = freeRun.x0; A.g.y = A.g.sy = freeRun.y; A.g.t = 0;
+  let now = 0, x = freeRun.x0;
+  for (let i = 0; i < 10; i++) { now += 50; x += 4.5; duel.state(A, S(x, freeRun.y), now); }
+  now += 400; x += 36; duel.state(A, S(x, freeRun.y), now); // parón de 400 ms
+  now += 5; x += 0.4; duel.state(A, S(x, freeRun.y), now);
+  assert.equal(got('A', 'fix').length, 0);
+});
+await t('hack de velocidad (300 px/s sostenidos): se corrige y la velocidad media queda en lo legal', () => {
+  const { duel, A, got, S } = mkDuel(); A.g.x = A.g.sx = freeRun.x0; A.g.y = A.g.sy = freeRun.y; A.g.t = 0;
+  let now = 0, x = freeRun.x0, last; const secs = 10;
+  for (let i = 0; i < secs * 20; i++) { now += 50; x += 15; last = duel.state(A, S(x, freeRun.y), now); if (last.x < x - 200) x = last.x; } // el cliente "obedece" al corregirse y lo vuelve a intentar
+  assert.ok(got('A', 'fix').length >= 3, 'correcciones: ' + got('A', 'fix').length);
+  const maxLegal = RULES.bucket + RULES.walk * RULES.tolerance * secs;
+  assert.ok(last.x - freeRun.x0 <= maxLegal + 5, `avanzó ${last.x - freeRun.x0} > ${maxLegal}`);
+});
+await t('teletransporte lejano se rechaza', () => {
+  const { duel, A, got, S } = mkDuel(); const f = duel.state(A, S(1500, 1200), 50);
+  assert.equal(got('A', 'fix').length, 1); assert.deepEqual([f.x, f.y], RULES.spawn[0]);
+});
+await t('fuera del mapa se rechaza', () => {
+  const { duel, A, got, S } = mkDuel(); duel.state(A, S(-30, 440), 50); assert.equal(got('A', 'fix').length, 1);
+});
+await t('atravesar un árbol: se corrige tras 3 muestras seguidas dentro', () => {
+  const { duel, A, got, S } = mkDuel(); const tr = MAP.sol.find((s) => s[3] && s[2] > 10);
+  A.g.x = A.g.sx = tr[0] - 40; A.g.y = A.g.sy = tr[1]; A.g.t = 0;
+  let now = 0, x = tr[0] - 40;
+  for (let i = 0; i < 12; i++) { now += 50; x += 4.5; duel.state(A, S(x, tr[1]), now); }
+  assert.ok(got('A', 'fix').length >= 1); assert.ok(got('A', 'fix')[0][1].x < tr[0] - 10, 'volvió delante del árbol');
+});
+await t('saltar (z alto) permite pasar por encima de obstáculos bajos; los árboles no', () => {
+  const low = MAP.sol.find((s) => !s[3] && !s[4]); const tree = MAP.sol.find((s) => s[3]);
+  if (low) { assert.equal(insideSolid(low[0], low[1], 0), true); assert.equal(insideSolid(low[0], low[1], 20), false); }
+  assert.equal(insideSolid(tree[0], tree[1], 20), true);
+});
+await t('si la huella del mapa no coincide, no se comprueban colisiones (sin falsos positivos)', () => {
+  const { duel, A, got, S } = mkDuel(); duel.hello(A, { k: 'hi', mh: 1 }); const tr = MAP.sol.find((s) => s[3]);
+  A.g.x = A.g.sx = tr[0] - 40; A.g.y = A.g.sy = tr[1]; A.g.t = 0; let now = 0, x = tr[0] - 40;
+  for (let i = 0; i < 12; i++) { now += 50; x += 4.5; duel.state(A, S(x, tr[1]), now); }
+  assert.equal(got('A', 'fix').length, 0);
+  const m2 = mkDuel(); m2.duel.hello(m2.A, { k: 'hi', mh: MAP.hash }); assert.equal(m2.A.g.mapOk, true);
+});
+await t('caída en un pozo: el juego te recoloca en (400,300) y el servidor lo admite', () => {
+  const { duel, A, got, S } = mkDuel(); A.g.x = A.g.sx = 900; A.g.y = A.g.sy = 900; A.g.t = 0;
+  duel.state(A, S(900, 900, { fa: 1 }), 50); duel.state(A, S(900, 900, { fa: 1 }), 500);
+  const f = duel.state(A, S(400, 300, { fa: 0 }), 1000);
+  assert.equal(got('A', 'fix').length, 0); assert.equal(f.x, 400);
+  duel.state(A, S(900, 900), 4000); assert.equal(got('A', 'fix').length >= 1, true, 'sin caída previa no se permite');
+});
+await t('golpe: el servidor resta la vida y avisa a la víctima con su valor', () => {
+  const { duel, A, B, got } = mkDuel(); duel.hit(A, B, { k: 'h', a: 1, fi: 0, ic: 0, ef: 0 }, 1000);
+  assert.equal(B.g.hp, 2); const m = got('B', 'h')[0][1]; assert.equal(m.hp, 2); assert.equal(m.a, 1); assert.deepEqual([m.x, m.y], [A.g.x, A.g.y]);
+});
+await t('daño recortado a 0,5–2 y golpes demasiado seguidos ignorados', () => {
+  const { duel, A, B } = mkDuel(); duel.hit(A, B, { k: 'h', a: 6, ef: 0 }, 1000); assert.equal(B.g.hp, 1);
+  duel.hit(A, B, { k: 'h', a: 6, ef: 0 }, 1100); assert.equal(B.g.hp, 1, 'dos golpes en 100 ms');
+  const m = mkDuel(); m.duel.hit(m.A, m.B, { k: 'h', a: 0.01, ef: 0 }, 1000); assert.equal(m.B.g.hp, 2.5);
+});
+await t('golpe fuera de alcance se ignora', () => {
+  const { duel, A, B } = mkDuel(); A.g.x = 0; A.g.y = 0; B.g.x = 1700; B.g.y = 1300; duel.hit(A, B, { k: 'h', a: 1 }, 1000); assert.equal(B.g.hp, 3);
+});
+await t('escudo: bloquea de frente (sin daño) y no de espaldas', () => {
+  const { duel, A, B, got } = mkDuel(); A.g.x = 100; A.g.y = 100; B.g.x = 150; B.g.y = 100; B.g.gd = 1; B.g.dir = 4; // B mira a la izquierda, A está a su izquierda
+  duel.hit(A, B, { k: 'h', a: 1, ef: 0 }, 1000); assert.equal(B.g.hp, 3); assert.equal(got('B', 'h')[0][1].bl, 1);
+  B.g.dir = 0; duel.hit(A, B, { k: 'h', a: 1, ef: 0 }, 2000); assert.equal(B.g.hp, 2);
+});
+await t('muerte: el servidor la decide, avisa a ambos y suma la baja al atacante', () => {
+  const { duel, A, B, got } = mkDuel(); for (let i = 0; i < 3; i++) duel.hit(A, B, { k: 'h', a: 1, ef: 0 }, 1000 + i * 300);
+  assert.equal(B.g.dead, true); assert.equal(got('B', 'die').length, 1); assert.equal(got('A', 'd').length, 1); assert.equal(A.g.kills, 1);
+  duel.hit(A, B, { k: 'h', a: 1 }, 5000); assert.equal(got('A', 'd').length, 1, 'no se mata dos veces');
+});
+await t('no se puede resucitar antes de 3 s; un tramposo "vivo" se ve muerto para el rival', () => {
+  const { duel, A, B, got, S } = mkDuel(); for (let i = 0; i < 3; i++) duel.hit(A, B, { k: 'h', a: 1, ef: 0 }, 1000 + i * 300);
+  const t0 = B.g.deadAt;
+  const f = duel.state(B, S(620, 440, { h: 3, de: 0 }), t0 + 1500); // B dice "estoy vivo"
+  assert.equal(f.de, 1); assert.equal(f.h, 0); assert.equal(B.g.dead, true); assert.ok(got('B', 'die').length >= 2, 'se le vuelve a matar');
+  const r = duel.state(B, S(620, 440, { h: 3, de: 0 }), t0 + 3100); // reaparece legalmente
+  assert.equal(r.de, 0); assert.equal(r.h, 3); assert.equal(B.g.hp, 3); assert.equal(B.g.dead, false);
+});
+await t('reaparecer lejos del punto de aparición se corrige', () => {
+  const { duel, A, B, got, S } = mkDuel(); for (let i = 0; i < 3; i++) duel.hit(A, B, { k: 'h', a: 1, ef: 0 }, 1000 + i * 300);
+  const r = duel.state(B, S(1000, 1000, { h: 3 }), B.g.deadAt + 3100); assert.deepEqual([r.x, r.y], RULES.spawn[1]); assert.equal(got('B', 'fix').length, 1);
+});
+await t('trampa de vida: decir "tengo 3" mientras te golpean no sirve; el daño del entorno sí cuenta', () => {
+  const { duel, A, B, got, S } = mkDuel(); duel.hit(A, B, { k: 'h', a: 1, ef: 0 }, 1000);
+  for (let i = 0; i < 40; i++) duel.state(B, S(620, 440, { h: 3 }), 1100 + i * 50); // 2 s diciendo "3"
+  assert.equal(B.g.hp, 2); assert.ok(got('B', 'hp').length >= 1 && got('B', 'hp')[0][1].hp === 2);
+  const m = mkDuel(); m.duel.state(m.B, m.S(620, 440, { h: 2 }), 100); assert.equal(m.B.g.hp, 2, 'pinchos/fuego: sí se acepta');
+  const z = mkDuel(); z.duel.state(z.B, z.S(620, 440, { h: 0, de: 1 }), 100); assert.equal(z.B.g.dead, true, 'muerte por el entorno');
+});
+await t('curarse (cama, gema de hoja): permitido fuera de combate y como mucho 1 corazón cada 1,1 s', () => {
+  const { duel, B, S } = mkDuel(); B.g.hp = 1; B.g.lastDmgAt = 0;
+  duel.state(B, S(620, 440, { h: 3 }), 10000); assert.equal(B.g.hp, 2);
+  duel.state(B, S(620, 440, { h: 3 }), 10500); assert.equal(B.g.hp, 2, 'demasiado pronto');
+  duel.state(B, S(620, 440, { h: 3 }), 11200); assert.equal(B.g.hp, 3);
+});
+await t('Parpadeo: el golpe con efecto 1 hace invulnerable 1 s a la víctima y al atacante no le deja dañar', () => {
+  const { duel, A, B } = mkDuel(); duel.hit(A, B, { k: 'h', a: 1, ef: 1 }, 1000); assert.equal(B.g.hp, 2);
+  duel.hit(A, B, { k: 'h', a: 1, ef: 0 }, 1500); assert.equal(B.g.hp, 2, 'invulnerable');
+  duel.hit(A, B, { k: 'h', a: 1, ef: 0 }, 2100); assert.equal(B.g.hp, 1, 'ya no');
 });
 
 console.log('Servidor (WebSocket real)');
@@ -141,7 +264,7 @@ const pc = () => new Promise((resolve, reject) => {
   c.until = async (fn, ms = 3000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { const f = c.msgs.find(fn); if (f) return f; await new Promise((r) => setTimeout(r, 15)); } throw new Error('timeout'); };
   c.closed = () => new Promise((r) => { if (ws.readyState === 3) r(); else ws.onclose = () => r(); });
 });
-const goodState = { k: 's', x: 100, y: 200, d: 2, w: 3.1, m: 1, z: 0, s: 0, a: 0, o: null, ss: 2.2, sd: 0.28, h: 3, de: 0, bu: 0, fz: 0, fa: 0, wp: 0, i: 0, sh: 1, gd: 0, bw: 0, xb: 0, bc: 0, mn: 0, sl: 0, ca: null, gl: '#fff', th: 0 };
+const goodState = { k: 's', x: 525, y: 440, d: 2, w: 3.1, m: 1, z: 0, s: 0, a: 0, o: null, ss: 2.2, sd: 0.28, h: 3, de: 0, bu: 0, fz: 0, fa: 0, wp: 0, i: 0, sh: 1, gd: 0, bw: 0, xb: 0, bc: 0, mn: 0, sl: 0, ca: null, gl: '#fff', th: 0 };
 
 await t('partida rápida: 2 jugadores se emparejan; uno es anfitrión', async () => {
   const a = await pc(), b = await pc();
@@ -156,27 +279,37 @@ await t('reenvía el estado del juego al rival (y solo al rival)', async () => {
   a.send({ t: 'quick' }); b.send({ t: 'quick' }); await a.until((m) => m.t === 'start'); await b.until((m) => m.t === 'start');
   a.send({ t: 'r', d: goodState });
   const got = await b.until((m) => m.t === 'r' && m.d.k === 's');
-  assert.equal(got.d.x, 100); assert.equal(got.d.sh, 1);
+  assert.equal(got.d.x, 525); assert.equal(got.d.sh, 1); assert.equal(got.d.h, 3);
   assert.equal(a.msgs.some((m) => m.t === 'r'), false); assert.equal(c3.msgs.some((m) => m.t === 'r'), false);
   a.ws.close(); b.ws.close(); c3.ws.close();
 });
-await t('valida y recorta datos malos: coordenadas fuera de rango, tipos raros, campos extra', async () => {
+await t('valida y recorta datos malos: campos fuera de rango, tipos raros, campos extra; teletransportes corregidos', async () => {
   const a = await pc(), b = await pc();
   a.send({ t: 'quick' }); b.send({ t: 'quick' }); await b.until((m) => m.t === 'start');
   a.send({ t: 'r', d: { ...goodState, x: 1e9, y: -1e9, d: 99, h: 999, gl: 'x'.repeat(500), evil: '<script>', __proto__: { a: 1 } } });
   const got = await b.until((m) => m.t === 'r'); const d = got.d;
-  assert.equal(d.x, 1850); assert.equal(d.y, -50); assert.equal(d.d, 7); assert.equal(d.h, 10); assert.equal(d.gl.length, 20); assert.equal('evil' in d, false);
+  assert.equal(d.d, 7); assert.equal(d.gl.length, 20); assert.equal('evil' in d, false);
+  assert.deepEqual([d.x, d.y], [520, 440], 'el rival ve la última posición válida'); assert.equal(d.h, 3, 'la vida que ve el rival la pone el servidor');
+  await a.until((m) => m.t === 'r' && m.d.k === 'fix');
   a.send({ t: 'r', d: { k: 's', x: 'hola', y: 1 } }); a.send({ t: 'r', d: { k: 'xx' } }); a.send({ t: 'r', d: null }); a.ws.send('basura');
   await new Promise((r) => setTimeout(r, 150)); assert.equal(b.msgs.filter((m) => m.t === 'r').length, 1);
   a.ws.close(); b.ws.close();
 });
-await t('golpes: se limita el ritmo y el daño máximo', async () => {
+await t('golpes: decide el servidor (daño máx. 2, ritmo limitado) y la víctima recibe su vida real', async () => {
   const a = await pc(), b = await pc();
   a.send({ t: 'quick' }); b.send({ t: 'quick' }); await b.until((m) => m.t === 'start');
   for (let i = 0; i < 20; i++) a.send({ t: 'r', d: { k: 'h', a: 999, fi: 1, ic: 0, x: 5, y: 5, ef: 7 } });
-  await new Promise((r) => setTimeout(r, 200));
-  const hits = b.msgs.filter((m) => m.t === 'r' && m.d.k === 'h'); assert.ok(hits.length >= 1 && hits.length <= 2, 'golpes recibidos: ' + hits.length);
-  assert.equal(hits[0].d.a, 6); assert.equal(hits[0].d.ef, 2);
+  await new Promise((r) => setTimeout(r, 250));
+  const hits = b.msgs.filter((m) => m.t === 'r' && m.d.k === 'h'); assert.equal(hits.length, 1, 'golpes recibidos: ' + hits.length);
+  assert.equal(hits[0].d.a, 2); assert.equal(hits[0].d.hp, 1); assert.equal(hits[0].d.ef, 2); assert.deepEqual([hits[0].d.x, hits[0].d.y], [520, 440], 'posición del atacante puesta por el servidor');
+  a.ws.close(); b.ws.close();
+});
+await t('muerte por golpes: el servidor avisa a la víctima ("die") y suma al atacante ("d")', async () => {
+  const a = await pc(), b = await pc();
+  a.send({ t: 'quick' }); b.send({ t: 'quick' }); await b.until((m) => m.t === 'start');
+  const hostIsA = a.msgs.find((m) => m.t === 'start').host === 1; const [atk, vic] = hostIsA ? [a, b] : [b, a];
+  for (let i = 0; i < 2; i++) { atk.send({ t: 'r', d: { k: 'h', a: 2, ef: 0 } }); await new Promise((r) => setTimeout(r, 260)); }
+  await vic.until((m) => m.t === 'r' && m.d.k === 'die'); await atk.until((m) => m.t === 'r' && m.d.k === 'd' && m.d.c === 1);
   a.ws.close(); b.ws.close();
 });
 await t('trozos de skin: se reenvían los válidos y se descartan los inválidos', async () => {

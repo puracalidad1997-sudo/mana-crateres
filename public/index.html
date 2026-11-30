@@ -2986,7 +2986,7 @@ function setDc(dc){NET.dc=dc;dc.onopen=()=>{if(NET.dc===dc)netOn()};dc.onclose=(
 function netOn(){prevRefs=[];RP.sk=null;NET.rq=0;if(pubRoom){lsend({k:'unreg',code:pubRoom});pubRoom=null}NET.quick=0;NET.ok=1;NET.me=NET.them=0;NET.wd=false;RP.snap=1;RP.hp=3;RP.dead=0;if(!targets.includes(RP))targets.push(RP);
  P.hp=3;P.dead=0;P.burn=P.frz=0;P.x=NET.host?520:620;P.y=440;q('nm').classList.remove('on');toast.txt='Conectado: ¡PvP! Sigue la flecha roja para encontrar al rival';toast.t=5}
 function netOff(msg){NET.ok=0;const dc=NET.dc,pc=NET.pc;NET.dc=NET.pc=null;try{dc&&dc.close();pc&&pc.close()}catch(e){}
- try{ws&&ws.readyState===1&&ws.send('{"t":"leave"}')}catch(e){}NET.wait=0;
+ try{ws&&ws.readyState===1&&ws.send('{"t":"leave"}')}catch(e){}NET.wait=0;NET.srv=0;
  if(pubRoom){lsend({k:'unreg',code:pubRoom});pubRoom=null}try{peer&&peer.destroy()}catch(e){}peer=null;const i=targets.indexOf(RP);if(i>=0)targets.splice(i,1);if(msg){st(msg);toast.txt=msg;toast.t=2.5}}
 q('nh').onclick=async()=>{netOff();NET.host=1;NET.step='h';q('ni').value='';const pc=NET.pc=mkPc();setDc(pc.createDataChannel('g'));
  st('Generando código…');await pc.setLocalDescription(await pc.createOffer());await iceDone(pc);q('no').value=enc(pc.localDescription);
@@ -3006,6 +3006,7 @@ q('on').onclick=()=>{lobbyOpen();for(const k in key)delete key[k];q('nm').classL
 // SERVER_URL: vacío = el mismo servidor que sirve esta página. En Android (Capacitor) y PC (Electron) pon aquí 'wss://tu-servidor/play'.
 const SERVER_URL='';
 let peer=null,pubRoom=null,ws=null,LR=[];const lsend=()=>{};
+function mapHash(){const c=JSON.stringify([WORLD_SOL.map(s=>[s[0],s[1],s[2],s.tree?1:0,s.wall?1:0]),HOUSES.map(h=>[h.L,h.W,h.y,h.D])]);let h=2166136261>>>0;for(let i=0;i<c.length;i++){h^=c.charCodeAt(i);h=Math.imul(h,16777619)>>>0}return h}
 function wsUrl(){const o=new URLSearchParams(location.search).get('server');if(o)return o;if(SERVER_URL)return SERVER_URL;
  if(/^https?:/.test(location.protocol))return(location.protocol=='https:'?'wss://':'ws://')+location.host+'/play';return'ws://localhost:8080/play'}
 function wsOpen(then){
@@ -3023,7 +3024,8 @@ function showRooms(r){r=(r||[]).filter(x=>x&&/^[A-Z0-9]{4}$/.test(x.code));LR=r;
 function srvMsg(m){
  if(m.t=='r'){try{netMsg(m.d)}catch(_){}}
  else if(m.t=='start'){NET.quick=NET.wait=0;NET.host=m.host?1:0;
-  const dc={get readyState(){return ws&&ws.readyState===1?'open':'closed'},send:x=>{ws&&ws.readyState===1&&ws.send('{"t":"r","d":'+x+'}')},close:()=>{}};NET.dc=dc;q('nk').textContent='';netOn()}
+  const dc={get readyState(){return ws&&ws.readyState===1?'open':'closed'},send:x=>{ws&&ws.readyState===1&&ws.send('{"t":"r","d":'+x+'}')},close:()=>{}};NET.dc=dc;q('nk').textContent='';NET.srv=1;netOn();
+  try{dc.send(JSON.stringify({k:'hi',mh:mapHash()}))}catch(e){}}
  else if(m.t=='created'){NET.wait=1;q('nk').textContent=m.code;st(m.pub?'Sala pública creada. Esperando a otro jugador…':'Sala lista. Pásale el código a tu rival y espera.');
   const l=q('nl');l.style.display=/^https?:/.test(location.href)?'':'none';l.dataset.c=m.code}
  else if(m.t=='waiting'){NET.wait=1;st('Buscando rival…')}
@@ -3043,7 +3045,7 @@ addEventListener('load',()=>{const m=/^#sala-([A-Za-z0-9]{4})$/.exec(location.ha
 // --- sincronización ---
 const r1=v=>Math.round(v*10)/10;
 setInterval(()=>{if(!NET.ok)return;ns({k:'s',x:r1(P.x),y:r1(P.y),d:P.dir,w:r1(P.wt),m:P.moving?1:0,z:r1(P.z),s:r1(P.sw),a:r1(P.swA||0),o:P.swO,ss:P.swS,sd:P.swD,h:P.hp,
- de:P.dead>0?1:0,bu:P.burn>0?1:0,fz:P.frz>0?1:0,fa:P.fall>0?1:0,wp:P.wp,i:P.inv>0?1:0,
+ de:P.dead>0?1:0,bu:P.burn>0?1:0,fz:P.frz>0?1:0,fa:P.fall>0?1:0,hs:P.haste>0?1:0,wp:P.wp,i:P.inv>0?1:0,
  sh:P.sh?1:0,gd:P.guard?1:0,bw:P.bow?1:0,xb:P.xb?1:0,bc:r1(P.bc||0),mn:P.mana?1:0,sl:P.soleil?1:0,ca:P.cAng==null?null:r1(P.cAng),gl:P.ld&&P.ld.gl,
  th:P.th?[r1(P.th.x),r1(P.th.y),r1(P.th.r||0),P.th.wp||0]:0})},50);
 // --- skin (hoja, modo Graal, espada propia): se envía en trozos y se reenvía si cambia ---
@@ -3072,7 +3074,10 @@ function netMsg(m){if(m.k=='s'){RP.tx=m.x;RP.ty=m.y;if(RP.snap){RP.x=m.x;RP.y=m.
   RP.hp=m.h;RP.dead=m.de?1:0;RP.bu=m.bu;RP.fz=m.fz;RP.fall=m.fa;RP.wp=m.wp||0;RP.inv=m.i;
   RP.sh=m.sh;RP.gd=m.gd;RP.bw=m.bw;RP.xb=m.xb;RP.bc=m.bc;RP.mn=m.mn;RP.sl=m.sl;RP.ca=m.ca;RP.gl=typeof m.gl=='string'?m.gl.slice(0,20):null;RP.th=Array.isArray(m.th)?m.th.map(Number):0;
   if(!RP.sk&&performance.now()-(NET.rq||0)>3000){NET.rq=performance.now();ns({k:'rs'})}}
- else if(m.k=='h')gotHit(m);else if(m.k=='d'&&m.c)NET.me++;else if(m.k=='c')chunk(m);else if(m.k=='rs')sendSkin()}
+ else if(m.k=='h')gotHit(m);else if(m.k=='d'&&m.c)NET.me++;else if(m.k=='c')chunk(m);else if(m.k=='rs')sendSkin();
+ else if(m.k=='fix'){P.x=cl(+m.x||P.x,20,MAP.W-20);P.y=cl(+m.y||P.y,30,MAP.H-20);P.dash=null;P.kt=0;P.kvx=P.kvy=0} // el servidor te devuelve a una posición válida
+ else if(m.k=='die'){if(P.dead<=0){P.hp=0;P.dead=.001;P.burn=P.frz=0}} // el servidor decide que has muerto
+ else if(m.k=='hp'){if(P.dead<=0&&typeof m.hp=='number')P.hp=cl(m.hp,0,3)}}
 // --- daño: mis ataques golpean al rival (target RP) → se envía; el rival aplica el daño a su P ---
 const _dmg=dmg;dmg=function(t,m,f){if(P.bk>0||(t&&t.bkT>performance.now()))return; // parpadeando: ni recibe ni hace daño
  if(!t||!t.pvp){const ok=t&&!((!f&&t.f>0)||t.dead>0||(t.e&&P.lock&&P.lock.dead<=0&&t!==P.lock)),r=_dmg(t,m,f);if(ok&&t.e&&!(t.dead>0))fxEnemy(t);return r}
@@ -3080,8 +3085,8 @@ const _dmg=dmg;dmg=function(t,m,f){if(P.bk>0||(t&&t.bkT>performance.now()))retur
  const L=P.ld,a=L.pw*(m||1);t.f=.25;stk.push({x:t.x,y:t.y-10,t:0,c:L.gl});const ef=act();ns({k:'h',a:a,fi:L.fire?1:0,ic:L.ice?1:0,x:P.x,y:P.y,ef:ef});if(ef==1){t.bk=1;t.f=Math.max(t.f,1)}
  dnum.push({x:t.x,y:t.y-26,b:performance.now(),v:Math.max(1,Math.round(cl(a*PVP_DMG,.5,2)*10))})};
 function gotHit(m){if(P.dead>0||P.bk>0)return;NET.lastHit=performance.now();const dx=m.x-P.x,dy=m.y-P.y,d=Math.hypot(dx,dy)||1,a=angOf(P.dir);
- if(P.guard&&Math.cos(a)*dx+Math.sin(a)*dy>0){P.sk=SHKT;P.inv=Math.max(P.inv,.3);puff(P.x+Math.cos(a)*10,P.y-8);return} // el escudo bloquea
- P.sw=0;P.hp-=cl(m.a*PVP_DMG,.5,2);P.inv=Math.max(P.inv,.35);{const ef=m.ef|0,kk=ef==2?0:8;P.x=cl(P.x-dx/d*kk,20,MAP.W-20);P.y=cl(P.y-dy/d*kk,30,MAP.H-20);if(ef==2){P.kvx=-dx/d*300;P.kvy=-dy/d*300;P.kt=.22}else if(ef==1){P.bk=1;P.inv=Math.max(P.inv,1)}else P.slw=.9}
+ if(m.bl||(!NET.srv&&P.guard&&Math.cos(a)*dx+Math.sin(a)*dy>0)){P.sk=SHKT;P.inv=Math.max(P.inv,.3);puff(P.x+Math.cos(a)*10,P.y-8);return} // el escudo bloquea
+ P.sw=0;if(typeof m.hp=='number')P.hp=cl(m.hp,0,3);else P.hp-=cl(m.a*PVP_DMG,.5,2);P.inv=Math.max(P.inv,.35);{const ef=m.ef|0,kk=ef==2?0:8;P.x=cl(P.x-dx/d*kk,20,MAP.W-20);P.y=cl(P.y-dy/d*kk,30,MAP.H-20);if(ef==2){P.kvx=-dx/d*300;P.kvy=-dy/d*300;P.kt=.22}else if(ef==1){P.bk=1;P.inv=Math.max(P.inv,1)}else P.slw=.9}
  if(m.fi){P.burn=1.3;P.frz=0}else if(m.ic){P.frz=1.2;P.burn=0}
  puff(P.x,P.y-8);nov.push({x:P.x,y:P.y-8,t:0,l:.3,r:26,c:'#ff4d5a',k:'ice'});
  if(P.hp<=0){P.hp=0;P.dead=.001;P.burn=P.frz=0}}
