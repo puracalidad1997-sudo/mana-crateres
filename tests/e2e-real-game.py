@@ -124,7 +124,7 @@ async def main():
                 await asyncio.sleep(0.05); maxx = max(maxx, (await st(H))['x'])
             await H.keyboard.up('KeyD')
             fin = (await st(H))['x']
-            check('atravesar un árbol con un hack: el servidor lo impide', await nmsg(H, 'fix') > f0 and maxx < tree[0] + tree[2] + 7 and fin < tree[0], f'árbol en x={round(tree[0])} (radio {round(tree[2])}); máximo alcanzado x={round(maxx)}; final x={round(fin)}')
+            check('atravesar un árbol con un hack: no consigue cruzar al otro lado y el servidor lo devuelve', await nmsg(H, 'fix') > f0 and maxx <= tree[0] + 6 and fin <= tree[0] + 6, f'árbol en x={round(tree[0])} (radio {round(tree[2])}); máximo alcanzado x={round(maxx)}; final x={round(fin)}')
         else:
             check('árbol de prueba encontrado', False)
 

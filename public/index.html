@@ -1198,6 +1198,7 @@ const getP=()=>P,getT=()=>targets;
 
  // ================= MOBA: torres (6 por carril), bases y minions con la skin de Soleil =================
  const TW=[],MM=[],BOLTS=[],RUINS=[],BASES=[[0,140,1260],[1,1660,140]],FL=8;
+ const SW=window.__SW={on:0,myTeam:0,send:null}; // SW.on=1: minions y torres los manda el servidor (mundo compartido); myTeam: 0 azul / 1 rojo
  const TIMG={t:[[],[]],n:[[],[]]},TCOL=['#3b82f6','#ef4444'];
  [0,1].forEach(tm=>{for(let i=0;i<FL;i++){const ph=i/FL*Math.PI*2;
    const a=new Image();a.src=PX.tower(TCOL[tm],ph);TIMG.t[tm].push(a);
@@ -1212,7 +1213,7 @@ const getP=()=>P,getT=()=>targets;
  // --- torres ---
  const TOWER_HP=36;
  function mkTower(team,lane,x,y){
-   const sol=[x,y-20,22];sol.wall=1;sol.tw=1;SOL.push(sol);
+   const sol=[x,y-20,22];sol.wall=1;sol.tw=1;sol.tower=1;SOL.push(sol);
    const t={mm:'tower',e:'tower',team,lane,x,y,hp:TOWER_HP,max:TOWER_HP,rng:150,cd:.5,f:0,dead:0,vx:0,vy:0,wt:0,hx:x,hy:y,flash:0,shk:0,sol,smk:0};
    TW.push(t);return t;
  }
@@ -1220,7 +1221,7 @@ const getP=()=>P,getT=()=>targets;
  LANES.forEach((P,l)=>{const len=laneLen(l);TFR(l).forEach((fr,team)=>fr.forEach(f=>{const p=lanePos(l,len*f);towerPlatform(p[0],p[1]+13,team);mkTower(team,l,p[0],p[1]+16);}));});
  BASES.forEach(([team,x,y])=>{const sol=[x,y,30];sol.wall=1;sol.tw=1;SOL.push(sol);});
  // las torres rojas se pueden golpear con todo lo del juego: entran en "targets"
- const regTargets=()=>{TW.forEach(t=>{if(t.team===1&&!targets.includes(t))targets.push(t)});};
+ const regTargets=()=>{TW.forEach(t=>{if(t.team!==SW.myTeam&&!targets.includes(t))targets.push(t)});};
  // --- minions (skin Soleil: usan la hoja de sprites del personaje, teñida con el color del equipo) ---
  const TINT=[null,null],TC=['rgba(70,140,255,.34)','rgba(255,70,70,.34)'];
  function tinted(team){if(TINT[team])return TINT[team];const im=IMG0;if(!im.complete||!im.naturalWidth)return im;
@@ -1232,11 +1233,12 @@ const getP=()=>P,getT=()=>targets;
  const REC_MAX=4,REC_RANGE=34,REC_LEASH=230,REC_TP=520,FSLOT=[[-24,14],[24,14],[-42,-4],[42,-4]];
  function recToast(t){try{toast.txt=t;toast.t=2.4}catch(e){}}
  function recNear(P,fol){let best=null,bd=1e9;
-   for(const m of MM){if(m.team!==0||m.dead>0||m.fall>0||m.jmp>0||m.pit>0||!!m.fol!==fol)continue;
+   for(const m of MM){if(m.team!==SW.myTeam||m.dead>0||m.fall>0||m.jmp>0||m.pit>0||!!m.fol!==fol)continue;
      const d=Math.hypot(m.x-P.x,(m.y-P.y)*1.2);if(d<REC_RANGE&&d<bd){bd=d;best=m;}}return best;}
  function recCount(){let n=0;for(const m of MM)if(m.fol&&m.dead<=0)n++;return n;}
  function recToggle(){
    const P=getP();if(!P||P.dead>0||MAPA.safe())return;
+   if(SW.on){if(SW.send)SW.send({k:'rc'});return;}   // con servidor: él decide a quién recluta
    const a=recNear(P,false),f=recNear(P,true);
    if(a){if(recCount()>=REC_MAX){recToast('Ya llevas '+REC_MAX+' mineros');return;}
      const used=new Set(MM.filter(m=>m.fol&&m.dead<=0).map(m=>m.fslot));let sl=0;while(used.has(sl))sl++;
@@ -1410,8 +1412,21 @@ const getP=()=>P,getT=()=>targets;
        try{for(let k=0;k<16;k++){const a=Math.random()*6.283;prt.push({x:t.x+Math.cos(a)*18,y:t.y-2+Math.sin(a)*6,vx:Math.cos(a)*30,vy:-25-Math.random()*35,t:0,l:.5+Math.random()*.5,c:['#6b4a2a','#4a3320','#8a6a3a','#c3c9d4'][k%4],s:2+Math.random()*3,k:'sq'})}}catch(e){}
      }}
  };
+ // ===== MUNDO COMPARTIDO: aquí solo se DIBUJA lo que manda el servidor (no hay IA, oleadas ni daño locales) =====
+ const SWM=new Map(),STW=new Map();
+ function swUpdate(dt){
+   const k=Math.min(1,dt*14);
+   for(const m of MM){
+     if(m.tx!==undefined){m.x+=(m.tx-m.x)*k;m.y+=(m.ty-m.y)*k;}
+     if(m.atk>0)m.atk-=dt;if(m.cd>0)m.cd-=dt;if(m.flash>0)m.flash-=dt;if(m.dead>0)m.dead-=dt;
+     if(m.mv)m.walk+=dt*7;
+     m.pull=(m.ranged&&m.cd>0&&m.cd<.4)?1-m.cd/.4:0;
+   }
+   for(const t of TW){if(t.flash>0)t.flash-=dt;if(t.shk>0)t.shk-=dt;if(t.dead>0)t.dead-=dt;}
+   for(const b of BOLTS){b.x+=b.vx*dt;b.y+=b.vy*dt;}
+ }
  MAPA.mobaUpdate=function(dt){
-   dt=Math.min(dt,.05);regTargets();recUi();
+   dt=Math.min(dt,.05);if(SW.on){swUpdate(dt);recUi();return;}regTargets();recUi();
    waveT-=dt;if(waveT<=0){wave();waveT=waveN===0?22:22;waveN++;}
    for(let i=spawnQ.length-1;i>=0;i--){spawnQ[i].t-=dt;if(spawnQ[i].t<=0){const s=spawnQ.splice(i,1)[0];spawnMinion(s.team,s.l,s.kind);}}
    for(let i=MM.length-1;i>=0;i--){const m=MM[i];
@@ -1519,6 +1534,35 @@ const getP=()=>P,getT=()=>targets;
  MAPA.mobaBolts=function(g2,S){
    BOLTS.forEach(b=>{if(b.k==='bolt'){const c=b.team?'#ff7a5a':'#6ab0ff';g2.save();g2.shadowColor=c;g2.shadowBlur=12;g2.fillStyle=c;g2.beginPath();g2.arc(b.x*S,b.y*S,2.6*S,0,7);g2.fill();g2.fillStyle='#fff';g2.beginPath();g2.arc(b.x*S,b.y*S,1.1*S,0,7);g2.fill();g2.restore();}
      else{g2.save();g2.translate(b.x*S,b.y*S);g2.rotate(b.a);g2.fillStyle=b.team?'#ff6a6a':'#6aa8ff';g2.fillRect(-9*S,-.6*S,10*S,1.2*S);g2.fillStyle='#ddd';g2.fillRect(1*S,-.9*S,2*S,1.8*S);g2.restore();}});
+ };
+
+ // ===== API del mundo compartido (la usa el código de red) =====
+ const newMin=a=>{const sw=a[2]===0;return{mm:'minion',e:'minion',kind:sw?'sword':'archer',ranged:!sw,team:a[1],lane:0,d:0,x:a[3],y:a[4],tx:a[3],ty:a[4],hp:a[5],max:a[6],dmg:1,rng:sw?24:130,aggro:sw?70:150,cdMax:sw?.9:1.4,spd:sw?44:42,cd:0,atk:0,f:0,dead:0,vx:0,vy:0,wt:0,hx:a[3],hy:a[4],lo:0,flinch:0,face:a[7],mv:0,walk:Math.random()*4,flash:0,sid:a[0],fol:0,pull:0};};
+ const clearLocal=()=>{MM.splice(0).forEach(m=>{const k=targets.indexOf(m);if(k>=0)targets.splice(k,1);});SWM.clear();BOLTS.length=0;spawnQ.length=0;};
+ SW.towers=()=>TW.map(t=>[t.team,t.lane,t.x,t.y]);
+ SW.dump=()=>({m:MM.map(m=>[m.sid,m.team,Math.round(m.x),Math.round(m.y),+m.hp.toFixed(2),m.fol?1:0,+(m.dead||0).toFixed(1)]),t:TW.map(t=>[t.sid,t.team,+t.hp.toFixed(1),+(t.dead||0).toFixed(1)])}); // para depurar y probar
+ SW.start=function(myTeam,list){ // empieza la partida con mundo compartido: se reconstruyen las torres con los datos del servidor
+   clearLocal();SW.myTeam=myTeam;
+   TW.splice(0).forEach(t=>{const k=targets.indexOf(t);if(k>=0)targets.splice(k,1);const i=SOL.indexOf(t.sol);if(i>=0)SOL.splice(i,1);});
+   RUINS.length=0;STW.clear();
+   list.forEach((a,i)=>{const t=mkTower(a[0],a[1],a[2],a[3]);t.sid=i;STW.set(i,t);});
+   regTargets();waveT=1e9;SW.on=1;
+ };
+ SW.stop=function(){
+   if(!SW.on)return;SW.on=0;clearLocal();SW.myTeam=0;
+   TW.forEach(t=>{const k=targets.indexOf(t);if(k>=0)targets.splice(k,1);});regTargets();waveT=4;
+ };
+ SW.apply=function(ws){ // instantánea del servidor: minions, torres y proyectiles
+   const seen=new Set();
+   for(const a of ws.m){seen.add(a[0]);let m=SWM.get(a[0]);
+     if(!m){m=newMin(a);SWM.set(a[0],m);MM.push(m);if(m.team!==SW.myTeam)targets.push(m);}
+     if(a[5]<m.hp-.01)m.flash=.14;
+     m.tx=a[3];m.ty=a[4];m.hp=a[5];m.max=a[6];m.face=a[7];m.mv=a[8];m.atk=a[9]/100;m.cd=a[10]/100;m.fol=(a[11]===SW.myTeam+1)?1:0;m.dead=a[12]/100;}
+   for(const [id,m] of SWM)if(!seen.has(id)){SWM.delete(id);const i=MM.indexOf(m);if(i>=0)MM.splice(i,1);const j=targets.indexOf(m);if(j>=0)targets.splice(j,1);}
+   ws.tw.forEach((a,i)=>{const t=STW.get(i);if(!t)return;if(a[0]<t.hp-.01)t.flash=.12;t.hp=a[0];if(a[1]>0)t.dead=a[1]/100;
+     if(a[2]&&!t.gone){t.gone=1;const x=TW.indexOf(t);if(x>=0)TW.splice(x,1);const j=targets.indexOf(t);if(j>=0)targets.splice(j,1);const q=SOL.indexOf(t.sol);if(q>=0)SOL.splice(q,1);RUINS.push({x:t.x,y:t.y,team:t.team});}});
+   BOLTS.length=0;
+   for(const b of ws.b)BOLTS.push(b[0]===0?{k:'arrow',x:b[2],y:b[3],vx:b[4],vy:b[5],a:Math.atan2(b[5],b[4]),life:1,team:b[1],dmg:1}:{k:'bolt',x:b[2],y:b[3],vx:b[4],vy:b[5],a:0,team:b[1],life:0});
  };
 
 })();
@@ -2986,7 +3030,7 @@ function setDc(dc){NET.dc=dc;dc.onopen=()=>{if(NET.dc===dc)netOn()};dc.onclose=(
 function netOn(){prevRefs=[];RP.sk=null;NET.rq=0;if(pubRoom){lsend({k:'unreg',code:pubRoom});pubRoom=null}NET.quick=0;NET.ok=1;NET.me=NET.them=0;NET.wd=false;RP.snap=1;RP.hp=3;RP.dead=0;if(!targets.includes(RP))targets.push(RP);
  P.hp=3;P.dead=0;P.burn=P.frz=0;P.x=NET.host?520:620;P.y=440;q('nm').classList.remove('on');toast.txt='Conectado: ¡PvP! Sigue la flecha roja para encontrar al rival';toast.t=5}
 function netOff(msg){NET.ok=0;const dc=NET.dc,pc=NET.pc;NET.dc=NET.pc=null;try{dc&&dc.close();pc&&pc.close()}catch(e){}
- try{ws&&ws.readyState===1&&ws.send('{"t":"leave"}')}catch(e){}NET.wait=0;NET.srv=0;
+ try{ws&&ws.readyState===1&&ws.send('{"t":"leave"}')}catch(e){}NET.wait=0;NET.srv=0;try{__SW.stop()}catch(e){}
  if(pubRoom){lsend({k:'unreg',code:pubRoom});pubRoom=null}try{peer&&peer.destroy()}catch(e){}peer=null;const i=targets.indexOf(RP);if(i>=0)targets.splice(i,1);if(msg){st(msg);toast.txt=msg;toast.t=2.5}}
 q('nh').onclick=async()=>{netOff();NET.host=1;NET.step='h';q('ni').value='';const pc=NET.pc=mkPc();setDc(pc.createDataChannel('g'));
  st('Generando código…');await pc.setLocalDescription(await pc.createOffer());await iceDone(pc);q('no').value=enc(pc.localDescription);
@@ -3006,7 +3050,7 @@ q('on').onclick=()=>{lobbyOpen();for(const k in key)delete key[k];q('nm').classL
 // SERVER_URL: vacío = el mismo servidor que sirve esta página. En Android (Capacitor) y PC (Electron) pon aquí 'wss://tu-servidor/play'.
 const SERVER_URL='';
 let peer=null,pubRoom=null,ws=null,LR=[];const lsend=()=>{};
-function mapHash(){const c=JSON.stringify([WORLD_SOL.map(s=>[s[0],s[1],s[2],s.tree?1:0,s.wall?1:0]),HOUSES.map(h=>[h.L,h.W,h.y,h.D])]);let h=2166136261>>>0;for(let i=0;i<c.length;i++){h^=c.charCodeAt(i);h=Math.imul(h,16777619)>>>0}return h}
+function mapHash(){const c=JSON.stringify([WORLD_SOL.filter(s=>!s.tower).map(s=>[s[0],s[1],s[2],s.tree?1:0,s.wall?1:0,s.tw?1:0]),HOUSES.map(h=>[h.L,h.W,h.y,h.D])]);let h=2166136261>>>0;for(let i=0;i<c.length;i++){h^=c.charCodeAt(i);h=Math.imul(h,16777619)>>>0}return h}
 function wsUrl(){const o=new URLSearchParams(location.search).get('server');if(o)return o;if(SERVER_URL)return SERVER_URL;
  if(/^https?:/.test(location.protocol))return(location.protocol=='https:'?'wss://':'ws://')+location.host+'/play';return'ws://localhost:8080/play'}
 function wsOpen(then){
@@ -3077,13 +3121,22 @@ function netMsg(m){if(m.k=='s'){RP.tx=m.x;RP.ty=m.y;if(RP.snap){RP.x=m.x;RP.y=m.
  else if(m.k=='h')gotHit(m);else if(m.k=='d'&&m.c)NET.me++;else if(m.k=='c')chunk(m);else if(m.k=='rs')sendSkin();
  else if(m.k=='fix'){P.x=cl(+m.x||P.x,20,MAP.W-20);P.y=cl(+m.y||P.y,30,MAP.H-20);P.dash=null;P.kt=0;P.kvx=P.kvy=0} // el servidor te devuelve a una posición válida
  else if(m.k=='die'){if(P.dead<=0){P.hp=0;P.dead=.001;P.burn=P.frz=0}} // el servidor decide que has muerto
- else if(m.k=='hp'){if(P.dead<=0&&typeof m.hp=='number')P.hp=cl(m.hp,0,3)}}
+ else if(m.k=='hp'){if(P.dead<=0&&typeof m.hp=='number')P.hp=cl(m.hp,0,3)}
+ else if(m.k=='wi'){__SW.send=ns;__SW.start(m.myTeam,m.tw)}   // el servidor inicia el mundo compartido (torres)
+ else if(m.k=='ws'){if(__SW.on)__SW.apply(m)}                   // minions, torres y proyectiles del servidor
+ else if(m.k=='eh')gotEnv(m)                                    // daño de un minion/torre, decidido por el servidor
+ else if(m.k=='rcr'){const T={ok:'Minion reclutado: te sigue y pelea contigo',max:'Ya llevas 4 mineros',rel:'Minion liberado: vuelve a su carril',none:'No hay mineros aliados cerca'};toast.txt=T[m.c]||'';toast.t=2.4}}
 // --- daño: mis ataques golpean al rival (target RP) → se envía; el rival aplica el daño a su P ---
 const _dmg=dmg;dmg=function(t,m,f){if(P.bk>0||(t&&t.bkT>performance.now()))return; // parpadeando: ni recibe ni hace daño
- if(!t||!t.pvp){const ok=t&&!((!f&&t.f>0)||t.dead>0||(t.e&&P.lock&&P.lock.dead<=0&&t!==P.lock)),r=_dmg(t,m,f);if(ok&&t.e&&!(t.dead>0))fxEnemy(t);return r}
+ if(!t||!t.pvp){const ok=t&&!((!f&&t.f>0)||t.dead>0||(t.e&&P.lock&&P.lock.dead<=0&&t!==P.lock)),h0=t&&t.hp,r=_dmg(t,m,f);
+  if(ok&&t.sid!=null&&__SW.on){const aa=h0-t.hp;if(aa>0)ns({k:'x',ty:t.mm==='tower'?1:0,id:t.sid,a:Math.round(aa*100)/100})}/* golpe a un minion/torre del servidor: se le avisa para que lo valide */if(ok&&t.e&&!(t.dead>0))fxEnemy(t);return r}
  if(!NET.ok||t.f>0||t.dead>0||P.dead>0)return;
  const L=P.ld,a=L.pw*(m||1);t.f=.25;stk.push({x:t.x,y:t.y-10,t:0,c:L.gl});const ef=act();ns({k:'h',a:a,fi:L.fire?1:0,ic:L.ice?1:0,x:P.x,y:P.y,ef:ef});if(ef==1){t.bk=1;t.f=Math.max(t.f,1)}
  dnum.push({x:t.x,y:t.y-26,b:performance.now(),v:Math.max(1,Math.round(cl(a*PVP_DMG,.5,2)*10))})};
+function gotEnv(m){if(P.dead>0)return;const dx=m.x-P.x,dy=m.y-P.y,d=Math.hypot(dx,dy)||1,a=angOf(P.dir); // mismos efectos que el golpe de un minion en el juego original
+ if(m.bl){P.inv=.5;try{puff(P.x+Math.cos(a)*10,P.y-8)}catch(e){}return}
+ P.sw=0;if(typeof m.hp=='number')P.hp=cl(m.hp,0,3);P.inv=1.3;P.x=cl(P.x-dx/d*8,20,MAP.W-20);P.y=cl(P.y-dy/d*6,30,MAP.H-20);try{P.sk=SHKT}catch(e){}
+ if(P.hp<=0){P.dead=.001;P.burn=0}}
 function gotHit(m){if(P.dead>0||P.bk>0)return;NET.lastHit=performance.now();const dx=m.x-P.x,dy=m.y-P.y,d=Math.hypot(dx,dy)||1,a=angOf(P.dir);
  if(m.bl||(!NET.srv&&P.guard&&Math.cos(a)*dx+Math.sin(a)*dy>0)){P.sk=SHKT;P.inv=Math.max(P.inv,.3);puff(P.x+Math.cos(a)*10,P.y-8);return} // el escudo bloquea
  P.sw=0;if(typeof m.hp=='number')P.hp=cl(m.hp,0,3);else P.hp-=cl(m.a*PVP_DMG,.5,2);P.inv=Math.max(P.inv,.35);{const ef=m.ef|0,kk=ef==2?0:8;P.x=cl(P.x-dx/d*kk,20,MAP.W-20);P.y=cl(P.y-dy/d*kk,30,MAP.H-20);if(ef==2){P.kvx=-dx/d*300;P.kvy=-dy/d*300;P.kt=.22}else if(ef==1){P.bk=1;P.inv=Math.max(P.inv,1)}else P.slw=.9}

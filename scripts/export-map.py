@@ -8,11 +8,12 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HTML = os.path.join(ROOT, 'public', 'index.html')
 
 JS = """() => {
-  const sol = (window.WORLD_SOL || []).map(s => [s[0], s[1], s[2], s.tree ? 1 : 0, s.wall ? 1 : 0]);
+  // Obstáculos fijos. Las torres NO se incluyen: pueden destruirse y las gestiona el mundo del servidor.
+  const sol = (window.WORLD_SOL || []).filter(s => !s.tower).map(s => [s[0], s[1], s[2], s.tree ? 1 : 0, s.wall ? 1 : 0, s.tw ? 1 : 0]);
   const houses = (window.HOUSES || []).map(h => [h.L, h.W, h.y, h.D]);
   const canon = JSON.stringify([sol, houses]);
   let h = 2166136261 >>> 0; for (let i = 0; i < canon.length; i++) { h ^= canon.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
-  return { W: MAP.W, H: MAP.H, spawnSolo: MAP.spawn, sol, houses, hash: h, sameAsMap: MAP.solids === window.WORLD_SOL };
+  return { W: MAP.W, H: MAP.H, spawnSolo: MAP.spawn, sol, houses, lanes: window.LANES, towers: __SW.towers(), hash: h };
 }"""
 
 async def main():
@@ -25,8 +26,7 @@ async def main():
         await b.close()
     out = os.path.join(ROOT, 'shared', 'map-v31.json')
     with open(out, 'w') as f:
-        json.dump({k: v for k, v in data.items() if k != 'sameAsMap'}, f, separators=(',', ':'))
-    print('mapa exportado:', len(data['sol']), 'obstáculos,', len(data['houses']), 'casas, hash', data['hash'], '-> shared/map-v31.json')
-    print('MAP.solids es la misma lista que WORLD_SOL:', data['sameAsMap'])
+        json.dump(data, f, separators=(',', ':'))
+    print('mapa exportado:', len(data['sol']), 'obstáculos,', len(data['houses']), 'casas,', len(data['lanes']), 'carriles,', len(data['towers']), 'torres, hash', data['hash'], '-> shared/map-v31.json')
 
 asyncio.run(main())

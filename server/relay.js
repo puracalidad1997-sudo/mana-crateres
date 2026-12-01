@@ -6,7 +6,8 @@
 //  - ESCALÓN 1 (server/duel.js): el servidor es dueño de la vida, el daño, las muertes
 //    y comprueba movimiento y colisiones. Siguientes escalones: espada, proyectiles...
 // =====================================================================
-import { createDuel } from './duel.js';
+import { createDuel, inHouse } from './duel.js';
+import { World } from './world.js';
 const MAP = { w: 1800, h: 1400 };
 const num = (v, lo, hi, d = 0) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d);
 const bit = (v) => (v ? 1 : 0);
@@ -36,6 +37,11 @@ function cleanGame(d, st) {
   if (d.k === 'd') return { k: 'd', c: bit(d.c) };            // el servidor lo ignora (él decide las muertes)
   if (d.k === 'hi') return { k: 'hi', mh: Number.isInteger(d.mh) && d.mh >= 0 && d.mh < 2 ** 32 ? d.mh : -1 }; // huella del mapa del cliente
   if (d.k === 'rs') return { k: 'rs' };
+  if (d.k === 'x') { // golpe del jugador a un minion (ty 0) o torre (ty 1) del mundo compartido
+    if (!Number.isInteger(d.id) || d.id < 0 || d.id > 1e6) return null;
+    return { k: 'x', ty: bit(d.ty), id: d.id, a: num(d.a, 0, 12) };
+  }
+  if (d.k === 'rc') return { k: 'rc' };                    // tecla T: reclutar / soltar minion
   if (d.k === 'c') { // trozo de skin (texto base64 en partes)
     if (!Number.isInteger(d.id) || !Number.isInteger(d.i) || !Number.isInteger(d.n) || d.n < 1 || d.n > 60 || d.i < 0 || d.i >= d.n) return null;
     if (typeof d.d !== 'string' || d.d.length > 12500) return null;
@@ -44,7 +50,7 @@ function cleanGame(d, st) {
   return null;
 }
 
-export function createRelay({ maxRooms = 200 } = {}) {
+export function createRelay({ maxRooms = 200, world = true } = {}) {
   const rooms = new Map(); // code -> { code, pub, players: [conn] , started }
   const gameSend = (c, o) => send(c, { t: 'r', d: o });
   const duel = createDuel({ send: gameSend });
@@ -67,9 +73,15 @@ export function createRelay({ maxRooms = 200 } = {}) {
     if (r.players.length === 2) {
       r.started = true;
       duel.start(r.players);
+      if (world) {
+        r.world = new World((Math.random() * 2 ** 31) | 0); r.worldTick = 0;
+        r.players.forEach((p, i) => gameSend(p, { k: 'wi', myTeam: i, tw: r.world.towerList() })); // el cliente reconstruye sus torres con estos datos
+      }
       r.players.forEach((p, i) => send(p, { t: 'start', host: i === 0 ? 1 : 0, code: r.code }));
     }
   }
+  // Jugadores tal como los ve el mundo compartido (posición validada por el servidor)
+  const worldPlayers = (r) => r.players.map((p, i) => ({ slot: i, team: i, x: p.g.x, y: p.g.y, dead: p.g.dead, safe: inHouse(p.g.x, p.g.y), dir: p.g.dir, isP: true }));
   const publicList = () => [...rooms.values()].filter((r) => r.pub && !r.started && r.players.length === 1).map((r) => ({ code: r.code, n: 'Sala ' + r.code }));
 
   function onMessage(c, raw) {
@@ -85,7 +97,9 @@ export function createRelay({ maxRooms = 200 } = {}) {
           case 'hi': duel.hello(c, clean); return;                       // huella del mapa (no se reenvía)
           case 'd': return;                                               // las muertes las decide el servidor
           case 'h': duel.hit(c, other, clean, now); return;               // el servidor decide el daño
-          case 's': { const fwd = duel.state(c, clean, now); if (fwd) gameSend(other, fwd); return; } // estado validado
+          case 's': { const fwd = duel.state(c, clean, now, r.world ? r.world.solids() : null); if (fwd) gameSend(other, fwd); return; } // estado validado
+          case 'x': if (r.world) r.world.hit(worldPlayers(r)[c.g.slot], clean.ty, clean.id, clean.a, now); return;       // golpe a minion/torre: lo valida el mundo
+          case 'rc': if (r.world) gameSend(c, { k: 'rcr', c: r.world.recruit(worldPlayers(r)[c.g.slot]) }); return;       // reclutar/soltar
           default: gameSend(other, clean);                                // 'rs' y trozos de skin
         }
       }
@@ -115,8 +129,18 @@ export function createRelay({ maxRooms = 200 } = {}) {
     }
   }
 
+  const WORLD_DT = 1 / 30;
   return {
     rooms,
+    // Avanza el mundo compartido de todas las partidas en marcha (30 veces/s) y envía instantáneas (15 veces/s)
+    step(now = Date.now()) {
+      for (const r of rooms.values()) {
+        if (!r.world || !r.started || r.players.length < 2) continue;
+        const players = worldPlayers(r);
+        r.world.step(WORLD_DT, players, { hitP: (slot, n, sx, sy) => duel.envHit(r.players[slot], n, sx, sy, now) });
+        if ((++r.worldTick & 1) === 0) { const snap = { k: 'ws', ...r.world.snapshot() }; r.players.forEach((p) => gameSend(p, snap)); }
+      }
+    },
     onConnection(ws) {
       const c = { ws, room: null, lastHit: 0, tokens: 200, bytes: 1 << 20, t0: Date.now() };
       // límites: ~120 mensajes/s y ~600 KB/s (los trozos de skin van en ráfagas)

@@ -94,6 +94,10 @@ export function start({ port = Number(process.env.PORT) || 8080, host = process.
       res.writeHead(200, { 'content-type': 'application/json' });
       return res.end(JSON.stringify({ ok: true, rooms: rooms.size, players, playRooms: relay.rooms.size }));
     }
+    if (url.pathname === '/debug' && process.env.DEBUG_STATE === '1') { // SOLO para pruebas: qué cree el servidor
+      const out = [...relay.rooms.values()].map((r) => ({ code: r.code, players: r.players.map((p, i) => ({ slot: i, x: p.g && Math.round(p.g.x), y: p.g && Math.round(p.g.y), hp: p.g && p.g.hp, dead: p.g && p.g.dead, z: p.g && p.g.z, fa: p.g && p.g.fa, pveInv: p.g && Math.round(p.g.pveInv - Date.now()) })), world: r.world && { minions: r.world.mm.length, bolts: r.world.bolts.length, t: Math.round(r.world.t), towersAlive: r.world.tw.filter((t) => !t.gone && !(t.dead > 0)).length } }));
+      res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify(out));
+    }
     let rel = decodeURIComponent(url.pathname);
     if (rel === '/arena') { res.writeHead(301, { location: '/arena/' }); return res.end(); }
     let allowed, file;
@@ -110,7 +114,7 @@ export function start({ port = Number(process.env.PORT) || 8080, host = process.
 
   const wss = new WebSocketServer({ noServer: true, maxPayload: 512 });        // /ws   -> prototipo autoritativo (arena)
   const wssPlay = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 }); // /play -> tu juego (relay 1v1)
-  const relay = createRelay({ maxRooms: CFG.maxRooms * 4 });
+  const relay = createRelay({ maxRooms: CFG.maxRooms * 4, world: process.env.WORLD !== '0' }); // WORLD=0 desactiva el mundo compartido (solo pruebas)
   server.on('upgrade', (req, socket, head) => {
     const p = new URL(req.url, 'http://x').pathname;
     const target = p === '/ws' ? wss : p === '/play' ? wssPlay : null;
@@ -191,7 +195,7 @@ export function start({ port = Number(process.env.PORT) || 8080, host = process.
   const loop = setInterval(() => {
     const now = performance.now(); acc += now - last; last = now;
     if (acc > 250) acc = 250;
-    while (acc >= stepMs) { acc -= stepMs; for (const r of rooms.values()) r.tick(); }
+    while (acc >= stepMs) { acc -= stepMs; for (const r of rooms.values()) r.tick(); relay.step(Date.now()); }
   }, 5);
 
   const hb = setInterval(() => { for (const ws of [...wss.clients, ...wssPlay.clients]) { if (!ws.isAlive) { ws.terminate(); continue; } ws.isAlive = false; ws.ping(); } }, 15000);

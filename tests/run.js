@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import * as Sim from '../shared/sim.js';
 import { start } from '../server/index.js';
 import { createDuel, insideSolid, MAP, RULES } from '../server/duel.js';
+import { World, K } from '../server/world.js';
 
 let pass = 0;
 const t = async (name, fn) => { try { await fn(); pass++; console.log('  ✓', name); } catch (e) { console.error('  ✗', name, '\n   ', e.stack); process.exitCode = 1; } };
@@ -189,6 +190,123 @@ await t('Parpadeo: el golpe con efecto 1 hace invulnerable 1 s a la víctima y a
   duel.hit(A, B, { k: 'h', a: 1, ef: 0 }, 2100); assert.equal(B.g.hp, 1, 'ya no');
 });
 
+
+console.log('Mundo compartido (minions, torres, reclutas)');
+const mkP = (slot, x, y, extra = {}) => ({ slot, team: slot, x, y, dead: false, safe: false, dir: 0, isP: true, ...extra });
+const noEnv = () => { const hits = []; return { hits, env: { hitP: (slot, n, sx, sy) => { hits.push({ slot, n, sx, sy }); return true; } } }; };
+const run2 = (w, secs, players = [], env = noEnv().env) => { for (let i = 0; i < Math.round(secs * 30); i++) w.step(1 / 30, players, env); };
+const pOut = [mkP(0, 1700, 1350), mkP(1, 1750, 1380)]; // lejos de todo
+
+await t('la primera oleada nace al empezar: 3 carriles × 2 equipos × (2 espadas + 1 arquero) = 18 minions', () => {
+  const w = new World(1); run2(w, 3, pOut);
+  assert.equal(w.mm.length, 18); assert.equal(w.mm.filter((m) => m.kind === 'archer').length, 6); assert.equal(w.mm.filter((m) => m.team === 0).length, 9);
+});
+await t('cada 22 s llega otra oleada y nunca se pasa del límite de 54', () => {
+  const w = new World(2); run2(w, 3, pOut); const first = w.mm.length;
+  run2(w, 22, pOut); assert.ok(w.mm.length > first, 'no llegó la segunda oleada');
+  run2(w, 300, pOut); assert.ok(w.mm.length <= K.minionCap + 1, 'minions: ' + w.mm.length);
+});
+await t('determinista: misma semilla y mismo desarrollo = mismo mundo', () => {
+  const a = new World(7), b = new World(7); run2(a, 40, pOut); run2(b, 40, pOut);
+  assert.equal(JSON.stringify(a.snapshot()), JSON.stringify(b.snapshot()));
+  const c = new World(8); run2(c, 40, pOut); assert.notEqual(JSON.stringify(a.snapshot()), JSON.stringify(c.snapshot()), 'otra semilla, otras vidas');
+});
+await t('los minions avanzan por su carril hacia la base enemiga (azules → derecha/arriba, rojos al revés)', () => {
+  const w = new World(3); run2(w, 2, pOut); const m0 = w.mm.find((m) => m.team === 0 && m.lane === 0), m1 = w.mm.find((m) => m.team === 1 && m.lane === 0);
+  const d0 = m0.d, d1 = m1.d; run2(w, 5, pOut);
+  assert.ok(m0.d > d0 + 100, 'azul no avanzó'); assert.ok(m1.d < d1 - 100, 'rojo no avanzó');
+});
+await t('los minions enemigos se pelean entre sí y mueren con el tiempo', () => {
+  const w = new World(4); run2(w, 90, pOut);
+  assert.ok(w.mm.some((m) => m.dead > 0) || w.mm.some((m) => m.hp < m.max - 0.5), 'nadie se hizo daño');
+});
+await t('los arqueros disparan flechas y las flechas hacen daño a jugadores enemigos', () => {
+  const w = new World(5), { hits, env } = noEnv();
+  const m = { id: 9999, mm: 'm', kind: 'archer', ranged: true, team: 0, lane: 2, d: 500, x: 700, y: 700, hp: 3, max: 3, rng: 130, aggro: 150, cdMax: 1.4, spd: 42, cd: 0, atk: 0, dead: 0, lo: 0, flinch: 0, face: 0, mv: 0, fol: -1, fslot: 0 };
+  w.mm.push(m); w.waveT = 1e9; const enemy = mkP(1, 780, 700);
+  run2(w, 4, [mkP(0, 1700, 1350), enemy], env);
+  assert.ok(hits.length >= 1 && hits[0].slot === 1, 'la flecha no alcanzó al jugador rojo: ' + hits.length);
+});
+await t('las torres disparan a los jugadores del otro equipo y no a los suyos', () => {
+  const w = new World(6), { hits, env } = noEnv(); w.waveT = 1e9; const tw0 = w.tw.find((x) => x.team === 0);
+  run2(w, 6, [mkP(0, tw0.x + 20, tw0.y + 20), mkP(1, tw0.x - 30, tw0.y + 40)], env);
+  assert.ok(hits.length >= 2, 'disparos: ' + hits.length); assert.ok(hits.every((h) => h.slot === 1), 'disparó a su propio equipo');
+});
+await t('jugador en casa (safe) o muerto no es objetivo', () => {
+  const w = new World(6), { hits, env } = noEnv(); w.waveT = 1e9; const tw0 = w.tw.find((x) => x.team === 0);
+  run2(w, 6, [mkP(0, 1700, 1350), mkP(1, tw0.x - 30, tw0.y + 40, { safe: true })], env); assert.equal(hits.length, 0);
+  run2(w, 6, [mkP(0, 1700, 1350), mkP(1, tw0.x - 30, tw0.y + 40, { dead: true })], env); assert.equal(hits.length, 0);
+});
+await t('golpe de jugador: valida alcance, equipo, ritmo y daño máximo', () => {
+  const w = new World(1); run2(w, 2, pOut); const en = w.mm.find((m) => m.team === 1), al = w.mm.find((m) => m.team === 0);
+  const near = mkP(0, en.x + 10, en.y), far = mkP(0, en.x + 800, en.y);
+  const hp0 = en.hp;
+  assert.equal(w.hit(far, 0, en.id, 1, 1000), false, 'fuera de alcance'); assert.equal(en.hp, hp0);
+  assert.equal(w.hit(near, 0, al.id, 1, 1000), false, 'minion de su propio equipo');
+  assert.equal(w.hit(near, 0, en.id, 1, 1000), true); assert.ok(Math.abs(en.hp - (hp0 - 1)) < 1e-9);
+  assert.equal(w.hit(near, 0, en.id, 1, 1030), false, 'demasiado seguido');
+  assert.equal(w.hit(near, 0, en.id, 999, 1200), true); assert.ok(en.hp <= 0 && en.dead > 0, 'daño recortado a 12 y muere');
+  assert.equal(w.hit(near, 0, en.id, 1, 2000), false, 'ya está muerto'); assert.equal(w.hit(mkP(0, en.x, en.y, { dead: true }), 0, 12345, 1, 3000), false);
+});
+await t('un golpe hace retroceder al minion (flinch) y deja de atacar un momento', () => {
+  const w = new World(1); run2(w, 2, pOut); const en = w.mm.find((m) => m.team === 1); w.hit(mkP(0, en.x + 10, en.y), 0, en.id, 1, 1000);
+  assert.ok(en.flinch > 0);
+});
+await t('destruir una torre: cae, desaparece tras 2,2 s y su obstáculo se libera', () => {
+  const w = new World(1); w.waveT = 1e9; const t0 = w.tw.find((x) => x.team === 1), before = w.solids().length;
+  const p = mkP(0, t0.x - 30, t0.y); let now = 1000; for (let i = 0; i < 60 && t0.hp > 0; i++) { w.hit(p, 1, t0.id, 12, now); now += 100; }
+  assert.ok(t0.dead > 0); run2(w, 2.5, [mkP(0, 1700, 1350), mkP(1, 1750, 1380)]);
+  assert.equal(t0.gone, true); assert.equal(w.solids().length, before - 1);
+});
+await t('el nexo-base: las torres de los dos equipos son distintas y suman 18', () => {
+  const w = new World(1); assert.equal(w.tw.length, 18); assert.equal(w.tw.filter((x) => x.team === 0).length, 9); assert.equal(w.solids().length, 18);
+});
+await t('reclutar (T): se une el aliado más cercano, te sigue, máx. 4, se suelta, y no se reclutan enemigos ni lejanos', () => {
+  const w = new World(1); w.waveT = 1e9;
+  const mk = (id, team, x, y) => ({ id, mm: 'm', kind: 'sword', ranged: false, team, lane: 2, d: 600, x, y, hp: 5, max: 5, rng: 24, aggro: 70, cdMax: 0.9, spd: 44, cd: 0, atk: 0, dead: 0, lo: 0, flinch: 0, face: 0, mv: 0, fol: -1, fslot: 0 });
+  const p = mkP(0, 800, 800); const a = mk(1, 0, 810, 800), e = mk(2, 1, 805, 800), far = mk(3, 0, 900, 800);
+  w.mm.push(a, e, far);
+  assert.equal(w.recruit(mkP(0, 790, 100)), 'none', 'lejos de todo');
+  assert.equal(w.recruit(p), 'ok'); assert.equal(a.fol, 0); assert.equal(e.fol, -1, 'el enemigo no'); assert.equal(far.fol, -1, 'el lejano no');
+  p.x = 1000; p.y = 1000; // el jugador se mueve; el recluta lo sigue
+  run2(w, 12, [p, mkP(1, 1700, 1350)]); assert.ok(Math.hypot(a.x - p.x, a.y - p.y) < 60, 'no le sigue: ' + Math.hypot(a.x - p.x, a.y - p.y));
+  p.x = 800; p.y = 800; const near = Math.hypot(a.x - p.x, a.y - p.y); assert.ok(near > 100);
+  p.x = a.x; p.y = a.y; assert.equal(w.recruit(p), 'rel'); assert.equal(a.fol, -1);
+  // máximo 4
+  const group = [10, 11, 12, 13, 14].map((i) => mk(i, 0, 1500 + i, 300)); w.mm.push(...group);
+  const q = mkP(0, 1500, 300); const results = group.map((g) => { q.x = g.x; q.y = g.y; return w.recruit(q); });
+  assert.deepEqual(results, ['ok', 'ok', 'ok', 'ok', 'max']);
+  assert.deepEqual(group.slice(0, 4).map((g) => g.fslot).sort(), [0, 1, 2, 3]);
+});
+await t('un recluta lejos del jugador (>520) se teletransporta a su lado', () => {
+  const w = new World(1); w.waveT = 1e9;
+  const m = { id: 1, mm: 'm', kind: 'sword', ranged: false, team: 0, lane: 2, d: 600, x: 300, y: 300, hp: 5, max: 5, rng: 24, aggro: 70, cdMax: 0.9, spd: 44, cd: 0, atk: 0, dead: 0, lo: 0, flinch: 0, face: 0, mv: 0, fol: 0, fslot: 0 };
+  w.mm.push(m); run2(w, 0.2, [mkP(0, 1200, 1000), mkP(1, 1700, 1350)]); assert.ok(Math.hypot(m.x - 1200, m.y - 1000) < 60);
+});
+await t('instantánea compacta: forma y tamaño razonables', () => {
+  const w = new World(1); run2(w, 3, pOut); const s = w.snapshot();
+  assert.equal(s.m.length, 18); assert.equal(s.m[0].length, 13); assert.equal(s.tw.length, 18); assert.ok(Array.isArray(s.b));
+  assert.ok(JSON.stringify(s).length < 3500, 'tamaño ' + JSON.stringify(s).length);
+});
+await t('daño de entorno al jugador (duelo): invulnerable 1,3 s, no si salta alto, escudo bloquea, la muerte llega', () => {
+  const { duel, A, got } = mkDuel(); const hit = (n, now, x = 100, y = 100) => duel.envHit(A, n, x, y, now);
+  assert.equal(hit(1, 1000), true); assert.equal(A.g.hp, 2); assert.equal(got('A', 'eh')[0][1].hp, 2);
+  assert.equal(hit(1, 1500), false, 'invulnerable'); assert.equal(hit(1, 2400), true); assert.equal(A.g.hp, 1);
+  A.g.z = 9; assert.equal(hit(1, 5000), false, 'saltando'); A.g.z = 0;
+  A.g.gd = 1; A.g.dir = 0; A.g.x = 100; A.g.y = 100; assert.equal(hit(1, 7000, 150, 100), true); assert.equal(got('A', 'eh').at(-1)[1].bl, 1); assert.equal(A.g.hp, 1, 'bloqueado');
+  A.g.gd = 0; assert.equal(hit(1, 9000, 150, 100), true); assert.equal(A.g.dead, true); assert.equal(A.g.hp, 0);
+  assert.equal(hit(1, 12000), false, 'ya muerto');
+});
+await t('al reaparecer eres invulnerable 1,5 s', () => {
+  const { duel, A, B, S } = mkDuel(); for (let i = 0; i < 3; i++) duel.hit(B, A, { k: 'h', a: 1, ef: 0 }, 1000 + i * 300);
+  duel.state(A, S(520, 440, { h: 3 }), A.g.deadAt + 3100); assert.equal(duel.envHit(A, 1, 0, 0, A.g.deadAt + 3200), false);
+});
+await t('los obstáculos de las torres en pie bloquean (si no, el servidor te dejaría atravesarlas)', () => {
+  const w = new World(1), tw = w.tw[0]; assert.equal(insideSolid(tw.x, tw.y - 20, 0, null), false, 'las torres ya no están en el mapa fijo');
+  assert.equal(insideSolid(tw.x, tw.y - 20, 0, w.solids()), true);
+  tw.gone = true; assert.equal(insideSolid(tw.x, tw.y - 20, 0, w.solids()), false);
+});
+
 console.log('Servidor (WebSocket real)');
 const srv = await start({ port: 0, host: '127.0.0.1' });
 const url = `ws://127.0.0.1:${srv.port}/ws`;
@@ -280,19 +398,19 @@ await t('reenvía el estado del juego al rival (y solo al rival)', async () => {
   a.send({ t: 'r', d: goodState });
   const got = await b.until((m) => m.t === 'r' && m.d.k === 's');
   assert.equal(got.d.x, 525); assert.equal(got.d.sh, 1); assert.equal(got.d.h, 3);
-  assert.equal(a.msgs.some((m) => m.t === 'r'), false); assert.equal(c3.msgs.some((m) => m.t === 'r'), false);
+  assert.equal(a.msgs.some((m) => m.t === 'r' && m.d.k === 's'), false); assert.equal(c3.msgs.some((m) => m.t === 'r'), false);
   a.ws.close(); b.ws.close(); c3.ws.close();
 });
 await t('valida y recorta datos malos: campos fuera de rango, tipos raros, campos extra; teletransportes corregidos', async () => {
   const a = await pc(), b = await pc();
   a.send({ t: 'quick' }); b.send({ t: 'quick' }); await b.until((m) => m.t === 'start');
   a.send({ t: 'r', d: { ...goodState, x: 1e9, y: -1e9, d: 99, h: 999, gl: 'x'.repeat(500), evil: '<script>', __proto__: { a: 1 } } });
-  const got = await b.until((m) => m.t === 'r'); const d = got.d;
+  const got = await b.until((m) => m.t === 'r' && m.d.k === 's'); const d = got.d;
   assert.equal(d.d, 7); assert.equal(d.gl.length, 20); assert.equal('evil' in d, false);
   assert.deepEqual([d.x, d.y], [520, 440], 'el rival ve la última posición válida'); assert.equal(d.h, 3, 'la vida que ve el rival la pone el servidor');
   await a.until((m) => m.t === 'r' && m.d.k === 'fix');
   a.send({ t: 'r', d: { k: 's', x: 'hola', y: 1 } }); a.send({ t: 'r', d: { k: 'xx' } }); a.send({ t: 'r', d: null }); a.ws.send('basura');
-  await new Promise((r) => setTimeout(r, 150)); assert.equal(b.msgs.filter((m) => m.t === 'r').length, 1);
+  await new Promise((r) => setTimeout(r, 150)); assert.equal(b.msgs.filter((m) => m.t === 'r' && m.d.k === 's').length, 1);
   a.ws.close(); b.ws.close();
 });
 await t('golpes: decide el servidor (daño máx. 2, ritmo limitado) y la víctima recibe su vida real', async () => {
@@ -349,6 +467,65 @@ await t('exceso de mensajes por segundo desconecta al abusador', async () => {
   const a = await pc(); a.send({ t: 'quick' });
   for (let i = 0; i < 600; i++) a.ws.send('{"t":"ping","ts":1}');
   await Promise.race([a.closed(), new Promise((_, rj) => setTimeout(() => rj(new Error('no se cortó')), 3000))]);
+});
+
+console.log('Mundo compartido por WebSocket');
+const startPair = async () => {
+  const a = await pc(), b = await pc(); a.send({ t: 'quick' }); b.send({ t: 'quick' });
+  const sa = await a.until((m) => m.t === 'start'), sb = await b.until((m) => m.t === 'start');
+  const [host, guest] = sa.host === 1 ? [a, b] : [b, a]; const room = [...srv.relay.rooms.values()].find((r) => r.started && r.players.length === 2);
+  return { host, guest, room, all: [a, b] };
+};
+const lastWs = (c) => c.msgs.filter((m) => m.t === 'r' && m.d.k === 'ws').at(-1)?.d;
+await t('al empezar, cada jugador recibe las 18 torres y su equipo (anfitrión azul 0, invitado rojo 1)', async () => {
+  const { host, guest, all } = await startPair();
+  const wh = await host.until((m) => m.t === 'r' && m.d.k === 'wi'), wg = await guest.until((m) => m.t === 'r' && m.d.k === 'wi');
+  assert.equal(wh.d.myTeam, 0); assert.equal(wg.d.myTeam, 1); assert.equal(wh.d.tw.length, 18); assert.deepEqual(wh.d.tw, wg.d.tw);
+  all.forEach((c) => c.ws.close());
+});
+await t('los dos jugadores ven EXACTAMENTE los mismos minions (mismos ids, equipos y vidas) y torres', async () => {
+  const { host, guest, all } = await startPair(); await new Promise((r) => setTimeout(r, 3500));
+  const sh = lastWs(host), sg = lastWs(guest); assert.ok(sh && sg, 'sin instantáneas');
+  assert.ok(sh.m.length >= 18, 'minions: ' + sh.m.length);
+  const ids = (s) => s.m.map((m) => m[0]).sort((x, y) => x - y).join(); assert.equal(ids(sh), ids(sg), 'cada uno ve minions distintos');
+  const byId = new Map(sg.m.map((m) => [m[0], m])); for (const m of sh.m) { const o = byId.get(m[0]); assert.equal(m[1], o[1]); assert.ok(Math.abs(m[3] - o[3]) < 25 && Math.abs(m[4] - o[4]) < 25, 'posición muy distinta'); }
+  assert.equal(sh.tw.length, 18);
+  const n0 = host.msgs.filter((m) => m.t === 'r' && m.d.k === 'ws').length; assert.ok(n0 >= 30, 'instantáneas en 3,5 s: ' + n0); // ~15/s
+  all.forEach((c) => c.ws.close());
+});
+await t('un golpe a un minion enemigo lo valida el servidor y su vida baja para los DOS jugadores', async () => {
+  const { host, guest, room, all } = await startPair(); await new Promise((r) => setTimeout(r, 2500));
+  const en = room.world.mm.find((m) => m.team === 1 && m.dead <= 0); room.players[0].g.x = en.x + 12; room.players[0].g.y = en.y; // el jugador azul junto a un minion rojo
+  const hp0 = en.hp; host.send({ t: 'r', d: { k: 'x', ty: 0, id: en.id, a: 1 } }); await new Promise((r) => setTimeout(r, 250));
+  const seen = (c) => lastWs(c).m.find((m) => m[0] === en.id); assert.ok(seen(host)[5] < hp0 - 0.5, 'host no lo ve herido'); assert.ok(seen(guest)[5] < hp0 - 0.5, 'el invitado no lo ve herido');
+  host.send({ t: 'r', d: { k: 'x', ty: 0, id: en.id, a: 1 } }); host.send({ t: 'r', d: { k: 'x', ty: 0, id: -5, a: 1 } }); host.send({ t: 'r', d: { k: 'x', ty: 0, id: en.id, a: 'mucho' } }); // basura
+  all.forEach((c) => c.ws.close());
+});
+await t('trampa: golpear un minion desde el otro lado del mapa no cuenta', async () => {
+  const { host, room, all } = await startPair(); await new Promise((r) => setTimeout(r, 2500));
+  const en = room.world.mm.find((m) => m.team === 1); room.players[0].g.x = 100; room.players[0].g.y = 100; en.x = 1500; en.y = 1200; const hp0 = en.hp;
+  host.send({ t: 'r', d: { k: 'x', ty: 0, id: en.id, a: 12 } }); await new Promise((r) => setTimeout(r, 200)); assert.equal(en.hp, hp0);
+  all.forEach((c) => c.ws.close());
+});
+await t('una torre enemiga dispara al jugador y el servidor le manda su vida (mensaje "eh"); al rival no le llega', async () => {
+  const { host, guest, room, all } = await startPair(); const tw = room.world.tw.find((x) => x.team === 0);
+  room.players[1].g.x = tw.x + 40; room.players[1].g.y = tw.y + 30; // el jugador rojo se mete junto a una torre azul
+  const eh = await guest.until((m) => m.t === 'r' && m.d.k === 'eh', 4000); assert.equal(eh.d.hp, 2);
+  assert.equal(host.msgs.some((m) => m.t === 'r' && m.d.k === 'eh'), false); assert.equal(room.players[1].g.hp, 2);
+  all.forEach((c) => c.ws.close());
+});
+await t('reclutar con T: el servidor responde y el minion pasa a seguirte (lo ven los dos)', async () => {
+  const { host, guest, room, all } = await startPair(); await new Promise((r) => setTimeout(r, 2200));
+  const al = room.world.mm.find((m) => m.team === 0 && m.dead <= 0); room.players[0].g.x = al.x + 5; room.players[0].g.y = al.y;
+  host.send({ t: 'r', d: { k: 'rc' } }); const r = await host.until((m) => m.t === 'r' && m.d.k === 'rcr'); assert.equal(r.d.c, 'ok'); assert.equal(al.fol, 0);
+  await new Promise((r2) => setTimeout(r2, 250)); assert.equal(lastWs(guest).m.find((m) => m[0] === al.id)[11], 1, 'el rival lo ve como reclutado por el equipo azul');
+  all.forEach((c) => c.ws.close());
+});
+await t('si el jugador muere por un minion/torre, la partida lo sabe: "eh" con 0 de vida y reaparición válida', async () => {
+  const { guest, room, all } = await startPair(); room.players[1].g.hp = 1; const tw = room.world.tw.find((x) => x.team === 0);
+  room.players[1].g.x = tw.x + 40; room.players[1].g.y = tw.y + 30;
+  const eh = await guest.until((m) => m.t === 'r' && m.d.k === 'eh', 4000); assert.equal(eh.d.hp, 0); assert.equal(room.players[1].g.dead, true);
+  all.forEach((c) => c.ws.close());
 });
 
 await srv.close();

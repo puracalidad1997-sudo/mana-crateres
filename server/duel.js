@@ -35,6 +35,9 @@ export const RULES = {
   fixGapMs: 40,                    // casi un aviso por cada posición inválida (cuesta ~1 KB/s): si no, el tramposo sigue andando entre avisos
   bounds: { x0: 20, x1: MAP.W - 20, y0: 30, y1: MAP.H - 20 },
   fallLanding: [400, 300],         // al caer en un pozo el juego te recoloca aquí
+  pveInvMs: 1300,                  // tras un golpe de minion/torre eres invulnerable 1,3 s (como en el juego)
+  respawnInvMs: 1500,              // y 1,5 s al reaparecer
+  blockInvMs: 500,                 // tras bloquear con el escudo, 0,5 s
 };
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -45,20 +48,27 @@ export function newGuard(slot, now) {
     slot, hp: RULES.maxHp, dead: false, deadAt: 0, kills: 0,
     x, y, sx: x, sy: y, t: now, tokens: RULES.bucket, clip: 0,
     gd: 0, dir: 2, mapOk: true, fallAt: 0,
-    blinkUntil: 0, lastDmgAt: -1e12, lastHealAt: -1e12, lastFixAt: -1e12, lastHpMsgAt: -1e12, lastDieAt: -1e12,
+    blinkUntil: 0, pveInv: 0, z: 0, fa: 0, lastDmgAt: -1e12, lastHealAt: -1e12, lastFixAt: -1e12, lastHpMsgAt: -1e12, lastDieAt: -1e12,
   };
 }
 
+// ¿Está el punto dentro de/encima de una casa? (el juego usa allí otro sistema: escalera y azotea)
+export function inHouse(x, y) {
+  for (const h of MAP.houses) if (x >= h[0] - 12 && x <= h[0] + h[1] + 12 && y >= h[2] - h[3] - 12 && y <= h[2] + 20) return true;
+  return false;
+}
+
 // ¿Está el punto dentro de un obstáculo del mapa? (los árboles y paredes bloquean siempre;
-// el resto solo si el jugador no está saltando alto, igual que MAP.collide del juego)
-export function insideSolid(x, y, z = 0) {
-  for (const h of MAP.houses) { // dentro/encima de una casa el juego usa otro sistema (escalera, azotea): no se comprueba
-    if (x >= h[0] - 12 && x <= h[0] + h[1] + 12 && y >= h[2] - h[3] - 12 && y <= h[2] + 20) return false;
-  }
+// el resto solo si el jugador no está saltando alto, igual que MAP.collide del juego).
+// `extra`: obstáculos dinámicos (las torres que siguen en pie), mismo formato que MAP.sol.
+export function insideSolid(x, y, z = 0, extra = null) {
+  if (inHouse(x, y)) return false;
   const low = z > 14;
-  for (const s of MAP.sol) {
-    if (low && !s[3] && !s[4]) continue;
-    if (Math.hypot(x - s[0], y - s[1]) < (s[2] + 7) * RULES.penetration) return true;
+  for (const list of extra ? [MAP.sol, extra] : [MAP.sol]) {
+    for (const s of list) {
+      if (low && !s[3] && !s[4]) continue;
+      if (Math.hypot(x - s[0], y - s[1]) < (s[2] + 7) * RULES.penetration) return true;
+    }
   }
   return false;
 }
@@ -82,9 +92,9 @@ export function createDuel({ send }) {
     hello(c, d) { c.g.mapOk = d.mh === MAP.hash; },
 
     // Estado del jugador (20 veces/s). Devuelve lo que se debe reenviar al rival (ya corregido) o null.
-    state(c, d, now = Date.now()) {
+    state(c, d, now = Date.now(), extra = null) {
       const g = c.g;
-      g.gd = d.gd; g.dir = d.d;
+      g.gd = d.gd; g.dir = d.d; g.z = d.z; g.fa = d.fa;
 
       // 1) Muerto en el servidor: no se puede "resucitar" antes de tiempo
       if (g.dead) {
@@ -96,7 +106,7 @@ export function createDuel({ send }) {
         const [sx, sy] = RULES.spawn[g.slot === 0 ? 0 : 1];
         let nx = d.x, ny = d.y;
         if (Math.hypot(nx - sx, ny - sy) > 60) { nx = sx; ny = sy; send(c, { k: 'fix', x: sx, y: sy }); }
-        g.dead = false; g.hp = RULES.maxHp; g.x = g.sx = nx; g.y = g.sy = ny; g.t = now; g.tokens = RULES.bucket; g.clip = 0; g.lastDmgAt = -1e12;
+        g.dead = false; g.hp = RULES.maxHp; g.x = g.sx = nx; g.y = g.sy = ny; g.t = now; g.tokens = RULES.bucket; g.clip = 0; g.lastDmgAt = -1e12; g.pveInv = now + RULES.respawnInvMs;
         return { ...d, x: nx, y: ny, h: g.hp, de: 0 };
       }
 
@@ -129,7 +139,7 @@ export function createDuel({ send }) {
       if (d.fa) g.fallAt = now;
       let inside = false;
       if (ok && g.mapOk) {
-        inside = insideSolid(d.x, d.y, d.z);
+        inside = insideSolid(d.x, d.y, d.z, extra);
         if (inside) { if (++g.clip >= RULES.clipSamples) ok = false; } else g.clip = 0;
       }
       if (!ok) { // rubberband
@@ -139,6 +149,22 @@ export function createDuel({ send }) {
       }
       g.x = d.x; g.y = d.y; if (!inside) { g.sx = d.x; g.sy = d.y; }
       return { ...d, x: g.x, y: g.y, h: g.hp, de: 0 };
+    },
+
+    // Daño del entorno compartido (minion, flecha o torre) contra un jugador. Devuelve true si le ha afectado.
+    // Mismas reglas que hitP del juego: invulnerable 1,3 s tras un golpe, saltando alto (z>=6) o cayendo no te alcanzan,
+    // dentro de una casa (azotea/escalera) tampoco, y el escudo bloquea de frente.
+    envHit(c, n, sx, sy, now = Date.now()) {
+      const g = c.g;
+      if (g.dead || now < g.pveInv || g.z >= 6 || g.fa || inHouse(g.x, g.y)) return false;
+      const ang = g.dir * Math.PI / 4;
+      if (g.gd && Math.cos(ang) * (sx - g.x) + Math.sin(ang) * (sy - g.y) > 0) { // el escudo bloquea de frente
+        g.pveInv = now + RULES.blockInvMs; send(c, { k: 'eh', bl: 1, x: sx, y: sy }); return true;
+      }
+      g.hp = Math.max(0, g.hp - n); g.lastDmgAt = now; g.pveInv = now + RULES.pveInvMs;
+      send(c, { k: 'eh', hp: g.hp, x: sx, y: sy });
+      if (g.hp <= 0) { g.dead = true; g.deadAt = now; g.lastDieAt = now; } // el cliente ya muere con "eh" (hp 0)
+      return true;
     },
 
     // Golpe del atacante `a` contra `v`. El servidor decide si cuenta y cuánto daña.
